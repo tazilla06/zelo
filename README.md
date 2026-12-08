@@ -216,6 +216,10 @@ O `grafo/carregar_grafo.py` lê os dados do MongoDB e monta o grafo (apaga o ant
 
 Ficam 8 condomínios, 28 equipamentos, 8 empresas e 7 serviços, ligados por 97 relacionamentos.
 
+O modelo, com um vértice de cada tipo:
+
+![Modelo do grafo](prints/grafo_modelo.svg)
+
 ### Funcionalidade: recomendação de empresas (filtragem colaborativa)
 
 Está em `grafo/analises.py`. É a mesma ideia do "quem comprou isso também comprou aquilo":
@@ -227,6 +231,10 @@ Está em `grafo/analises.py`. É a mesma ideia do "quem comprou isso também com
 5. mostra as empresas com pontuação positiva, da maior para a menor
 
 Exemplo com o Jardim das Acácias: para elevador ele recomenda a Vertical Elevadores (pontuação 16, nota média 4,8 em 4 prédios). Para extintor ele não recomenda a Chama Viva, porque as notas dela são baixas e a pontuação fica negativa.
+
+Saída dos scripts no terminal:
+
+![Saída do carregar_grafo e do analises](prints/terminal_analises.svg)
 
 A mesma aba mostra também a **centralidade de grau** das empresas: em quantos condomínios da rede cada uma está. A Elevar está em metade da rede e tem a pior nota média, o que mostra uma dependência arriscada.
 
@@ -253,6 +261,14 @@ RETURN p
 MATCH p = (:Prestador)-[:FEZ_MANUTENCAO]->(:Equipamento)-[:FICA_EM]->(:Condominio)
 RETURN p
 ```
+
+Resultado da primeira consulta: o Jardim das Acácias no meio, os equipamentos dele e as empresas que fizeram manutenção. O elevador tem 3 setas da Elevar porque foram 3 manutenções.
+
+![Jardim das Acácias no grafo](prints/grafo_acacias.svg)
+
+Resultado da segunda consulta, a rede inteira. As empresas com mais linhas saindo (Elevar, FogoZero, Vertical e HidroServ) são as mais centrais, e os prédios que dividem a mesma empresa ficam perto um do outro.
+
+![Rede de condomínios e empresas](prints/grafo_rede.svg)
 
 A gente fez tudo em Cypher puro (sem a biblioteca Graph Data Science), porque o plano grátis do Neo4j AuraDB não tem a GDS.
 
