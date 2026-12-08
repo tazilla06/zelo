@@ -13,11 +13,13 @@ from pydantic import BaseModel, Field
 from database import funcionalidades as F
 from cache import estatisticas as E
 from cache import login as L
+from grafo import analises as G
 
 app = FastAPI(title="Zelo")
 
 _db = None
 _redis = None
+_neo4j = None
 
 
 def get_db():
@@ -27,6 +29,14 @@ def get_db():
         from database.conexao import conectar
         _db = conectar()
     return _db
+
+
+def get_neo4j():
+    global _neo4j
+    if _neo4j is None:
+        from grafo.conexao_neo4j import conectar_neo4j
+        _neo4j = conectar_neo4j()
+    return _neo4j
 
 
 def get_redis():
@@ -132,6 +142,17 @@ def quem_sou_eu(sindico=Depends(sindico_logado)):
 @app.get("/estatisticas")
 def estatisticas(dias: int = 7, sindico=Depends(sindico_logado), r=Depends(get_redis)):
     return E.resumo(r, dias)
+
+
+@app.get("/condominios/{condominio_id}/recomendacoes")
+def recomendacoes(condominio_id: str, neo=Depends(get_neo4j)):
+    oid(condominio_id)  # só confere se o id é válido; no grafo o id fica como texto
+    return G.recomendar_prestadores(neo, condominio_id)
+
+
+@app.get("/rede/prestadores")
+def centralidade(neo=Depends(get_neo4j)):
+    return G.centralidade_prestadores(neo)
 
 
 @app.get("/condominios")
