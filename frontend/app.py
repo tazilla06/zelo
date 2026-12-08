@@ -92,8 +92,8 @@ with st.sidebar:
 sessao = st.session_state.sessao
 sindico_daqui = bool(sessao) and sessao["condominio_id"] == cid
 
-aba_enquetes, aba_vencimentos, aba_gastos, aba_nova, aba_estat = st.tabs(
-    ["Enquetes", "Vencimentos", "Gastos", "Nova enquete (síndico)", "Estatísticas (síndico)"]
+aba_enquetes, aba_vencimentos, aba_gastos, aba_rec, aba_nova, aba_estat = st.tabs(
+    ["Enquetes", "Vencimentos", "Gastos", "Recomendações", "Nova enquete (síndico)", "Estatísticas (síndico)"]
 )
 
 # Enquetes: o morador vota com o código do apartamento
@@ -246,3 +246,36 @@ with aba_estat:
             b = est["bloom_emails"]
             st.caption(f"Bloom filter de e-mails: {b['emails_no_filtro']} e-mail(s) de síndico, "
                        f"capacidade de {b['capacidade']}.")
+
+# Recomendações de empresas (vêm do grafo no Neo4j)
+with aba_rec:
+    st.write("Empresas que condomínios parecidos usam e avaliam bem, para os tipos de equipamento "
+             "que este condomínio tem. Condomínio parecido é o que contrata as mesmas empresas.")
+    try:
+        rec = api_get(f"/condominios/{cid}/recomendacoes")
+        rede = api_get("/rede/prestadores")
+    except requests.RequestException:
+        st.error("Não deu para consultar o grafo. Confira o NEO4J_URI no .env e se rodou o carregar_grafo.")
+        st.stop()
+
+    st.write("**Empresas recomendadas**")
+    if rec["recomendacoes"]:
+        tabela = pd.DataFrame(rec["recomendacoes"]).rename(columns={
+            "servico": "Serviço", "prestador": "Empresa", "pontuacao": "Pontuação",
+            "nota_media": "Nota média", "condominios": "Condomínios", "servicos": "Serviços feitos"})
+        st.dataframe(tabela, hide_index=True, width="stretch")
+    else:
+        st.info("Nenhuma empresa nova com boas avaliações para os equipamentos deste condomínio.")
+
+    col_a, col_b = st.columns(2)
+    with col_a:
+        st.write("**Condomínios parecidos**")
+        parecidos = [{"Condomínio": p["condominio"], "Empresas em comum": ", ".join(p["empresas"])}
+                     for p in rec["parecidos"]]
+        st.dataframe(pd.DataFrame(parecidos), hide_index=True, width="stretch")
+    with col_b:
+        st.write("**Empresas mais centrais na rede**")
+        central = [{"Empresa": c["prestador"], "Condomínios": c["condominios"],
+                    "% da rede": f"{c['centralidade']:.0f}%", "Nota média": c["nota_media"]}
+                   for c in rede]
+        st.dataframe(pd.DataFrame(central), hide_index=True, width="stretch")
