@@ -7,6 +7,7 @@ from bson import ObjectId
 from pymongo import ASCENDING
 
 from conexao import conectar
+from senha import gerar_hash
 
 
 # as datas dos exemplos são contadas a partir de hoje (dias(-5) = 5 dias atrás),
@@ -77,6 +78,7 @@ VALIDACAO = {
                         "descricao": {"bsonType": "string"},
                         "custo": {"bsonType": ["double", "int", "long"], "minimum": 0},
                         "prestador_id": {"bsonType": "objectId"},
+                        "nota": {"bsonType": "int", "minimum": 1, "maximum": 5},  # avaliação do síndico
                     },
                 },
             },
@@ -101,6 +103,18 @@ VALIDACAO = {
             "data_emissao": {"bsonType": "date"},
             "validade": {"bsonType": "date"},
             "arquivo_url": {"bsonType": "string"},
+        },
+    },
+    # login do síndico (a senha fica só como hash, ver senha.py)
+    "sindicos": {
+        "bsonType": "object",
+        "required": ["condominio_id", "nome", "email", "senha_hash", "ativo"],
+        "properties": {
+            "condominio_id": {"bsonType": "objectId"},
+            "nome": {"bsonType": "string"},
+            "email": {"bsonType": "string", "pattern": "^[^@\\s]+@[^@\\s]+$"},
+            "senha_hash": {"bsonType": "string", "pattern": "^pbkdf2_sha256\\$"},
+            "ativo": {"bsonType": "bool"},
         },
     },
     # coleções da enquete
@@ -167,6 +181,7 @@ INDICES = {
         ([("validade", ASCENDING)], {}),
         ([("condominio_id", ASCENDING), ("tipo", ASCENDING)], {}),
     ],
+    "sindicos": [([("email", ASCENDING)], {"unique": True})],
     "moradores": [([("codigo_acesso", ASCENDING)], {"unique": True})],
     "enquetes": [([("condominio_id", ASCENDING), ("encerramento", ASCENDING)], {})],
     # índice único: cada apartamento só vota uma vez por enquete (o próprio banco recusa o segundo voto)
@@ -222,7 +237,7 @@ def documentos_exemplo():
             "validade_recarga": dias(25), "proxima_manutencao": dias(25),
             "manutencoes": [
                 {"data": dias(-340), "tipo": "recarga", "descricao": "Recarga anual",
-                 "custo": 120, "prestador_id": fogo_zero},
+                 "custo": 120, "prestador_id": fogo_zero, "nota": 5},
             ],
         },
         {
@@ -233,7 +248,7 @@ def documentos_exemplo():
             "proxima_manutencao": dias(-5),
             "manutencoes": [
                 {"data": dias(-370), "tipo": "recarga", "descricao": "Recarga anual",
-                 "custo": 150, "prestador_id": fogo_zero},
+                 "custo": 150, "prestador_id": fogo_zero, "nota": 4},
             ],
         },
         {
@@ -245,11 +260,11 @@ def documentos_exemplo():
             "proxima_manutencao": dias(12),
             "manutencoes": [
                 {"data": dias(-48), "tipo": "preventiva", "descricao": "Manutenção mensal",
-                 "custo": 850, "prestador_id": elevar},
+                 "custo": 850, "prestador_id": elevar, "nota": 3},
                 {"data": dias(-18), "tipo": "preventiva", "descricao": "Manutenção mensal",
-                 "custo": 850, "prestador_id": elevar},
+                 "custo": 850, "prestador_id": elevar, "nota": 3},
                 {"data": dias(-9), "tipo": "corretiva", "descricao": "Troca do sensor da porta do 7º andar",
-                 "custo": 1320, "prestador_id": elevar, "pecas": ["sensor de porta"]},
+                 "custo": 1320, "prestador_id": elevar, "pecas": ["sensor de porta"], "nota": 2},
             ],
         },
         {
@@ -259,7 +274,7 @@ def documentos_exemplo():
             "proxima_manutencao": dias(3),
             "manutencoes": [
                 {"data": dias(-2), "tipo": "corretiva", "descricao": "Barulho alto, rolamento em análise",
-                 "custo": 480, "prestador_id": hidro},
+                 "custo": 480, "prestador_id": hidro, "nota": 4},
             ],
         },
         {
@@ -288,7 +303,7 @@ def documentos_exemplo():
             "proxima_manutencao": dias(20),
             "manutencoes": [
                 {"data": dias(-10), "tipo": "preventiva", "descricao": "Manutenção mensal",
-                 "custo": 700, "prestador_id": elevar},
+                 "custo": 700, "prestador_id": elevar, "nota": 3},
             ],
         },
         {
@@ -298,7 +313,7 @@ def documentos_exemplo():
             "validade_recarga": dias(200), "proxima_manutencao": dias(200),
             "manutencoes": [
                 {"data": dias(-165), "tipo": "recarga", "descricao": "Recarga anual",
-                 "custo": 90, "prestador_id": fogo_zero},
+                 "custo": 90, "prestador_id": fogo_zero, "nota": 5},
             ],
         },
         {
@@ -308,10 +323,87 @@ def documentos_exemplo():
             "proxima_manutencao": dias(15),
             "manutencoes": [
                 {"data": dias(-165), "tipo": "limpeza", "descricao": "Limpeza e desinfecção semestral",
-                 "custo": 650, "prestador_id": hidro},
+                 "custo": 650, "prestador_id": hidro, "nota": 5},
             ],
         },
     ]
+
+    # Outros condomínios da rede Zelo (quarta entrega). Eles só têm equipamentos e o histórico
+    # de manutenção, com a nota que cada síndico deu. Servem para o grafo do Neo4j comparar
+    # empresas em vários prédios e conseguir recomendar.
+    vertical, chama_viva, aquapura, forca_total, portal = (ObjectId() for _ in range(5))
+    prestadores += [
+        {"_id": vertical, "nome": "Vertical Elevadores", "cnpj": "70.100.200/0001-10", "servicos": ["elevador"]},
+        {"_id": chama_viva, "nome": "Chama Viva Prevenção de Incêndio", "cnpj": "70.100.200/0001-20",
+         "servicos": ["extintor", "laudo_avcb"]},
+        {"_id": aquapura, "nome": "AquaPura Bombas e Caixas d'Água", "cnpj": "70.100.200/0001-30",
+         "servicos": ["bomba", "reservatorio"]},
+        {"_id": forca_total, "nome": "Força Total Geradores", "cnpj": "70.100.200/0001-40", "servicos": ["gerador"]},
+        {"_id": portal, "nome": "Portal Automação de Portões", "cnpj": "70.100.200/0001-50", "servicos": ["portao"]},
+    ]
+    empresa = {"elevar": elevar, "fogo": fogo_zero, "hidro": hidro, "vertical": vertical,
+               "chama": chama_viva, "aqua": aquapura, "forca": forca_total, "portal": portal}
+
+    # (nome, cidade, [(tipo do equipamento, [(dia, tipo do serviço, custo, empresa, nota), ...]), ...])
+    rede = [
+        ("Condomínio Parque das Flores", "São Paulo", [
+            ("elevador", [(-40, "preventiva", 780, "vertical", 5), (-10, "preventiva", 780, "vertical", 5)]),
+            ("extintor", [(-200, "recarga", 110, "fogo", 5)]),
+            ("gerador", [(-90, "preventiva", 950, "forca", 5)]),
+        ]),
+        ("Residencial Bela Vista", "São Paulo", [
+            ("elevador", [(-25, "corretiva", 1400, "vertical", 4)]),
+            ("bomba", [(-60, "preventiva", 400, "hidro", 4)]),
+            ("portao", [(-30, "corretiva", 350, "portal", 5)]),
+        ]),
+        ("Edifício Solar do Ipê", "Campinas", [
+            ("elevador", [(-15, "preventiva", 820, "elevar", 2)]),
+            ("extintor", [(-120, "recarga", 95, "chama", 2)]),
+            ("reservatorio", [(-100, "limpeza", 600, "aqua", 5)]),
+        ]),
+        ("Condomínio Villa Verde", "São Paulo", [
+            ("elevador", [(-50, "preventiva", 760, "vertical", 5)]),
+            ("extintor", [(-80, "recarga", 115, "fogo", 4)]),
+            ("gerador", [(-130, "preventiva", 1000, "forca", 4)]),
+            ("portao", [(-20, "preventiva", 280, "portal", 4)]),
+        ]),
+        ("Edifício Torre Norte", "Campinas", [
+            ("elevador", [(-35, "preventiva", 800, "vertical", 5)]),
+            ("bomba", [(-45, "corretiva", 520, "aqua", 4)]),
+            ("extintor", [(-150, "recarga", 100, "chama", 3)]),
+        ]),
+        ("Residencial Portal do Sol", "São Paulo", [
+            ("elevador", [(-12, "preventiva", 790, "elevar", 3)]),
+            ("bomba", [(-70, "preventiva", 430, "hidro", 5)]),
+            ("portao", [(-55, "corretiva", 600, "portal", 2)]),
+        ]),
+    ]
+    # campos que a validação exige de cada tipo (os valores são só de exemplo)
+    campos_do_tipo = {
+        "extintor": {"classe": "ABC", "carga_kg": 6, "validade_recarga": dias(180)},
+        "elevador": {"art": "SP-2026-1000", "capacidade_pessoas": 8},
+    }
+    for i, (nome, cidade, lista) in enumerate(rede, start=1):
+        cid = ObjectId()
+        condominios.append({
+            "_id": cid, "nome": nome, "cnpj": f"80.000.000/0001-{i:02d}",
+            "endereco": {"logradouro": f"Rua da Rede, {i * 100}", "cidade": cidade, "uf": "SP"},
+            "sindico": {"nome": "Administradora do prédio", "email": f"adm{i}@rede.exemplo"},
+        })
+        for j, (tipo, servicos) in enumerate(lista, start=1):
+            equipamento = {
+                "condominio_id": cid, "tipo": tipo, "identificacao": f"{tipo[:3].upper()}-{j:02d}",
+                "local": "Área comum", "status": "operacional", "proxima_manutencao": dias(20 * j),
+                "manutencoes": [
+                    {"data": dias(d), "tipo": t, "descricao": f"Serviço {t}", "custo": custo,
+                     "prestador_id": empresa[e], "nota": nota}
+                    for d, t, custo, e, nota in servicos
+                ],
+                **campos_do_tipo.get(tipo, {}),
+            }
+            if tipo == "elevador":
+                equipamento["empresa_responsavel_id"] = empresa[servicos[0][3]]
+            equipamentos.append(equipamento)
 
     laudos = [
         {"condominio_id": acacias, "tipo": "AVCB", "numero": "AVCB-2023-778899",
@@ -326,6 +418,14 @@ def documentos_exemplo():
          "emissor": "Corpo de Bombeiros", "data_emissao": dias(-600), "validade": dias(495)},
         {"condominio_id": monte_azul, "tipo": "Potabilidade da água", "numero": "LAB-2026-5521",
          "emissor": "Laboratório AquaTeste", "data_emissao": dias(-165), "validade": dias(15)},
+    ]
+
+    # síndicos que fazem login na tela. Senha de teste dos dois: zelo1234
+    sindicos = [
+        {"condominio_id": acacias, "nome": "Marina Souza", "email": "sindico@acacias.exemplo",
+         "senha_hash": gerar_hash("zelo1234"), "ativo": True},
+        {"condominio_id": monte_azul, "nome": "Carlos Lima", "email": "sindico@monteazul.exemplo",
+         "senha_hash": gerar_hash("zelo1234"), "ativo": True},
     ]
 
     # moradores: um por apartamento. O código de acesso é o que o síndico entrega pra cada apartamento votar
@@ -406,6 +506,7 @@ def documentos_exemplo():
         "prestadores": prestadores,
         "equipamentos": equipamentos,
         "laudos": laudos,
+        "sindicos": sindicos,
         "moradores": moradores,
         "enquetes": enquetes,
         "votos": votos,
