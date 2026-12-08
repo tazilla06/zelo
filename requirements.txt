@@ -1,6 +1,7 @@
 pymongo
 python-dotenv
 redis
+neo4j
 fastapi
 uvicorn
 streamlit
