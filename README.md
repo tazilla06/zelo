@@ -3,7 +3,7 @@
 Trabalho da disciplina de Banco de Dados NoSQL.
 Integrantes: Gabriel e Tarsila
 
-O Zelo é um sistema para ajudar o síndico a cuidar da manutenção do prédio. Ele guarda os equipamentos do condomínio (extintor, elevador, bomba d'água, portão, gerador, caixa d'água), o histórico de manutenção de cada um e os laudos que têm data de validade, como o AVCB dos bombeiros. Também tem uma enquete para os moradores votarem no que o condomínio vai comprar.
+O Zelo é um sistema para ajudar o síndico a cuidar da manutenção do prédio. Ele guarda os equipamentos do condomínio (extintor, elevador, bomba d'água, portão, gerador, caixa d'água), o histórico de manutenção de cada um e os laudos que têm data de validade, como o AVCB dos bombeiros. Também tem uma enquete para os moradores votarem no que o condomínio vai comprar, um login para o síndico com cache e estatísticas de uso no Redis, e recomendação de empresas com um grafo no Neo4j.
 
 ## 1. Descrição do sistema
 
@@ -19,6 +19,9 @@ A ideia veio de ver como funciona em condomínio pequeno: o síndico controla tu
 - painel com o que está vencido ou vai vencer (funcionalidade 1)
 - relatório de quanto foi gasto com manutenção (funcionalidade 2)
 - enquete de compras: o síndico cria, cada apartamento vota uma vez e todo mundo vê o resultado
+- login do síndico, com a sessão guardada no Redis (seção 6)
+- estatísticas de uso com Bloom filter, HyperLogLog e Count-Min Sketch (seção 6)
+- recomendação de empresas de manutenção com base no que condomínios parecidos usam, num grafo do Neo4j (seção 7)
 
 ### Por que MongoDB
 
@@ -30,7 +33,7 @@ Mesmo sendo flexível, a gente colocou regras de validação com `$jsonSchema`: 
 
 ## 2. Modelagem
 
-O banco se chama `zelo` e tem 7 coleções: `condominios`, `equipamentos`, `prestadores`, `laudos`, `moradores`, `enquetes` e `votos`. As ligações entre elas são feitas pelo `_id` (por exemplo, cada equipamento guarda o `condominio_id` do prédio dele).
+O banco se chama `zelo` e tem 8 coleções: `condominios`, `equipamentos`, `prestadores`, `laudos`, `sindicos`, `moradores`, `enquetes` e `votos`. As ligações entre elas são feitas pelo `_id` (por exemplo, cada equipamento guarda o `condominio_id` do prédio dele).
 
 ### O que ficou embutido e o que ficou separado
 
@@ -40,6 +43,7 @@ O banco se chama `zelo` e tem 7 coleções: `condominios`, `equipamentos`, `pres
 | manutenções | dentro de `equipamentos` | pertencem a um equipamento só e aparecem na ficha dele |
 | prestadores | coleção separada | a mesma empresa atende vários equipamentos e vários prédios |
 | laudos | coleção separada | o AVCB é do prédio e não de um equipamento, e a gente precisa buscar laudos por validade |
+| síndicos | coleção separada | são os usuários do login. O e-mail tem índice único e a senha fica só como hash |
 | opções da enquete | dentro de `enquetes` | são 2 a 8 opções que não mudam depois de criadas |
 | votos | coleção separada | crescem com o número de apartamentos e precisam do índice único (explicado na seção 5) |
 
@@ -64,7 +68,7 @@ Um exemplo de equipamento (um elevador):
 }
 ```
 
-Os dados de exemplo são inventados: 2 condomínios, 3 empresas de manutenção, 9 equipamentos, 5 laudos, 22 moradores, 3 enquetes e 28 votos. As datas são calculadas a partir do dia em que o script roda, então sempre tem algo vencido e alguma enquete aberta para mostrar.
+Os dados de exemplo são inventados: 8 condomínios, 8 empresas de manutenção, 28 equipamentos, 5 laudos, 2 síndicos, 22 moradores, 3 enquetes e 28 votos. Dois condomínios (Jardim das Acácias e Monte Azul) têm tudo; os outros 6 só têm equipamentos e o histórico de manutenção, com a nota de 1 a 5 que o síndico deu para cada serviço. Eles foram colocados para o grafo da seção 7 ter vários prédios para comparar. As datas são calculadas a partir do dia em que o script roda, então sempre tem algo vencido e alguma enquete aberta para mostrar.
 
 ## 3. Estrutura do repositório
 
@@ -72,13 +76,24 @@ Os dados de exemplo são inventados: 2 condomínios, 3 empresas de manutenção,
 zelo/
 ├── README.md
 ├── requirements.txt
-├── .env.example            modelo do .env (onde vai a connection string)
+├── .env.example            modelo do .env (onde vão as connection strings)
 ├── .gitignore              não deixa o .env subir pro GitHub
 ├── database/
 │   ├── conexao.py          conecta no Atlas lendo o .env
 │   ├── criar_banco.py      cria as coleções, validações, índices e dados de exemplo
 │   ├── consultas.py        consultas básicas (primeira entrega)
-│   └── funcionalidades.py  os pipelines das 2 funcionalidades e as regras da enquete
+│   ├── funcionalidades.py  os pipelines das 2 funcionalidades e as regras da enquete
+│   └── senha.py            gera e confere o hash da senha do síndico
+├── cache/                  parte do Redis (terceira entrega)
+│   ├── conexao_redis.py    conecta no Redis lendo o .env
+│   ├── login.py            login do síndico: cache, sessão e limite de tentativas
+│   ├── estatisticas.py     Bloom filter, HyperLogLog e Count-Min Sketch
+│   ├── preparar_redis.py   cria o Bloom filter com os e-mails que estão no Mongo
+│   └── simular_acessos.py  gera uma semana de acessos e compara com a conta exata
+├── grafo/                  parte do Neo4j (quarta entrega)
+│   ├── conexao_neo4j.py    conecta no Neo4j lendo o .env
+│   ├── carregar_grafo.py   monta o grafo com os dados do MongoDB
+│   └── analises.py         recomendação de empresas e centralidade
 ├── api/
 │   └── main.py             API com FastAPI
 └── frontend/
@@ -133,12 +148,117 @@ O resultado sai de um terceiro pipeline: `$unwind` nas opções, `$lookup` com s
 ### Limitações
 
 - o código do apartamento funciona como uma senha simples, não tem login de verdade
-- qualquer um que abrir a tela consegue criar enquete, não separamos o acesso do síndico
 - a conferência de que a opção existe na enquete é feita no Python, porque o `$jsonSchema` não consegue comparar com outro documento
 
-## 6. Como rodar
+## 6. Redis: login do síndico e estatísticas de uso
 
-Precisa do Python 3.10 ou mais novo e de uma conta no [MongoDB Atlas](https://www.mongodb.com/cloud/atlas/register).
+Na terceira entrega a gente colocou o Redis junto com o MongoDB. O MongoDB continua guardando os dados de verdade (inclusive os síndicos e o hash da senha deles, na coleção `sindicos`), e o Redis guarda o que é temporário ou que só precisa ser contado: sessão, cache e estatísticas.
+
+### Login com cache
+
+Só o síndico faz login (os moradores continuam votando com o código do apartamento). Depois de entrar, só ele consegue criar enquete, e só no próprio prédio. O código está em `cache/login.py`.
+
+| Chave no Redis | Tipo | Prazo (TTL) | Pra que serve |
+|---|---|---|---|
+| `sessao:<token>` | hash | 30 min, renovado a cada uso | os dados do síndico logado. A API confere o token só no Redis, sem ir no Mongo |
+| `cache:sindico:<email>` | string (JSON) | 10 min | os dados do síndico que vieram do Mongo. O próximo login usa o cache e não consulta o banco |
+| `tentativas:<email>` | contador | 15 min | conta as senhas erradas. Na 5ª o e-mail fica bloqueado até o contador expirar |
+
+O caminho de um login:
+
+1. confere se o e-mail não está bloqueado (`tentativas:<email>`)
+2. pergunta ao Bloom filter se o e-mail pode existir. Se ele disser que não, já recusa sem consultar o Mongo
+3. busca o síndico no cache. Se não tiver, busca no Mongo e guarda no cache (padrão *cache-aside*)
+4. confere a senha com o hash (`database/senha.py`, PBKDF2)
+5. cria um token aleatório e salva a sessão no Redis com prazo de 30 minutos
+
+A tela manda o token em toda requisição (`Authorization: Bearer <token>`). Quando o síndico clica em Sair, a chave da sessão é apagada. Se ele ficar 30 minutos sem usar, o próprio Redis apaga a sessão sozinho.
+
+Para testar: `sindico@acacias.exemplo` ou `sindico@monteazul.exemplo`, senha `zelo1234`.
+
+### Estatísticas com estruturas probabilísticas
+
+Toda requisição na API passa por um middleware que registra o acesso (`cache/estatisticas.py`). O síndico vê o resultado na aba Estatísticas.
+
+| Estrutura | Chave | O que responde | Por que aproximado está bom |
+|---|---|---|---|
+| **Bloom filter** | `bf:emails_sindicos` | "esse e-mail é de algum síndico?" | quando diz "não", é certeza, então evita ir no Mongo. Quando diz "sim", pode errar em 1% das vezes, mas aí o Mongo confere |
+| **HyperLogLog** | `hll:visitantes:<dia>` e `hll:sindicos:<dia>` | quantos visitantes **diferentes** usaram o sistema no dia | ocupa uns 12 KB por dia, seja com 10 ou com 1 milhão de visitantes, com erro de uns 0,8% |
+| **Count-Min Sketch** | `cms:rotas` | quantas vezes cada rota da API foi usada | tamanho fixo (2000 x 5 contadores). Pode contar um pouco a mais, nunca a menos |
+
+O `PFCOUNT` com as chaves de vários dias conta a união, então quem entrou em 3 dias diferentes conta uma vez só na semana. O Count-Min Sketch não sabe listar o que contou, então os nomes das rotas ficam num `SET` normal (`rotas_vistas`) e a contagem vem do CMS.
+
+O `cache/simular_acessos.py` gera uma semana de acessos inventados e mostra lado a lado a conta exata e a estimativa de cada estrutura, além de testar a taxa de falso positivo do Bloom filter.
+
+O Bloom filter e o Count-Min Sketch precisam do Redis com o módulo de estruturas probabilísticas. O Redis Cloud (plano grátis) e o Redis 8 já vêm com ele.
+
+## 7. Neo4j: grafo da rede de condomínios e recomendação de empresas
+
+Na quarta entrega a gente montou um grafo com os condomínios, os equipamentos e as empresas que fazem a manutenção. A pergunta que ele responde é: **"preciso de uma empresa para o meu elevador (ou gerador, ou portão): qual os outros prédios usam e aprovam?"**. Num banco de documentos isso daria várias consultas e loops no Python; no grafo é seguir as ligações entre prédios, equipamentos e empresas.
+
+### O grafo
+
+O `grafo/carregar_grafo.py` lê os dados do MongoDB e monta o grafo (apaga o antigo antes, então pode rodar várias vezes).
+
+| Vértice | Vem de | Propriedades |
+|---|---|---|
+| `Condominio` | coleção `condominios` | id, nome, cidade |
+| `Equipamento` | coleção `equipamentos` | id, tipo, identificação |
+| `Prestador` | coleção `prestadores` | id, nome |
+| `Servico` | o tipo do equipamento e os serviços que cada empresa oferece | nome (elevador, extintor, bomba...) |
+
+| Relacionamento | Significado | Propriedades |
+|---|---|---|
+| `(Equipamento)-[:FICA_EM]->(Condominio)` | onde o equipamento está | |
+| `(Equipamento)-[:DO_TIPO]->(Servico)` | que tipo de serviço ele precisa | |
+| `(Prestador)-[:OFERECE]->(Servico)` | o que a empresa diz que faz | |
+| `(Prestador)-[:FEZ_MANUTENCAO]->(Equipamento)` | um para cada manutenção feita | data, tipo, custo, nota |
+
+Ficam 8 condomínios, 28 equipamentos, 8 empresas e 7 serviços, ligados por 97 relacionamentos.
+
+### Funcionalidade: recomendação de empresas (filtragem colaborativa)
+
+Está em `grafo/analises.py`. É a mesma ideia do "quem comprou isso também comprou aquilo":
+
+1. pega as empresas que o condomínio escolhido já usa
+2. dá um **peso** para cada outro condomínio: 1 + quantas empresas ele tem em comum com o escolhido. Quem contrata as mesmas empresas é um prédio "parecido", e a opinião dele vale mais
+3. para cada tipo de equipamento que o condomínio tem, acha as empresas que fizeram esse serviço nos outros prédios e que o escolhido ainda não usa
+4. calcula a pontuação: cada manutenção é um voto, que vale `(nota - 3) x peso`. Nota 4 ou 5 soma, nota 1 ou 2 subtrai
+5. mostra as empresas com pontuação positiva, da maior para a menor
+
+Exemplo com o Jardim das Acácias: para elevador ele recomenda a Vertical Elevadores (pontuação 16, nota média 4,8 em 4 prédios). Para extintor ele não recomenda a Chama Viva, porque as notas dela são baixas e a pontuação fica negativa.
+
+A mesma aba mostra também a **centralidade de grau** das empresas: em quantos condomínios da rede cada uma está. A Elevar está em metade da rede e tem a pior nota média, o que mostra uma dependência arriscada.
+
+### Por que grafo e não MongoDB ou Redis
+
+A recomendação segue um caminho de vários saltos: `Condominio ← Equipamento ← Prestador → Equipamento → outro Condominio`, e depois volta pelos equipamentos do mesmo tipo até as empresas que o outro prédio usa.
+
+| Banco | Como seria |
+|---|---|
+| Neo4j | uma consulta Cypher que descreve o caminho. Cada salto a mais é mais um trecho do `MATCH` |
+| MongoDB | as manutenções estão dentro dos equipamentos, então seria `$unwind`, `$lookup` da coleção com ela mesma para achar os prédios parecidos, outro `$lookup` para as empresas, e agrupar no fim. Dá para fazer, mas o pipeline fica longo e difícil de entender |
+| Redis | não tem relacionamentos. Teríamos que montar e manter à mão um conjunto de empresas por prédio e calcular as interseções no Python |
+
+### Consultas para ver o grafo no Aura
+
+No Query do Neo4j Aura, dá para colar estas consultas e ver o desenho:
+
+```cypher
+// um condomínio com os equipamentos e as empresas que fizeram manutenção
+MATCH p = (c:Condominio {nome: "Residencial Jardim das Acácias"})<-[:FICA_EM]-(:Equipamento)<-[:FEZ_MANUTENCAO]-(:Prestador)
+RETURN p
+
+// a rede inteira: empresas ligadas aos prédios onde trabalharam
+MATCH p = (:Prestador)-[:FEZ_MANUTENCAO]->(:Equipamento)-[:FICA_EM]->(:Condominio)
+RETURN p
+```
+
+A gente fez tudo em Cypher puro (sem a biblioteca Graph Data Science), porque o plano grátis do Neo4j AuraDB não tem a GDS.
+
+## 8. Como rodar
+
+Precisa do Python 3.10 ou mais novo e de contas no [MongoDB Atlas](https://www.mongodb.com/cloud/atlas/register), no [Redis Cloud](https://redis.io/try-free/) e no [Neo4j AuraDB](https://neo4j.com/product/auradb/) (os três têm plano grátis).
 
 1. No Atlas, crie um cluster gratuito (M0), crie um usuário do banco e libere o seu IP em Network Access.
 2. Em Connect > Drivers, copie a connection string e troque `<db_password>` pela senha do usuário.
@@ -149,15 +269,21 @@ pip install -r requirements.txt
 cp .env.example .env        # no Windows: copy .env.example .env
 ```
 
-4. Abra o `.env` e cole a sua connection string no `MONGODB_URI`.
-5. Crie o banco e, se quiser, veja as funcionalidades no terminal:
+4. No Redis Cloud, crie um banco grátis e copie a URL em Connect (`redis://default:senha@host:porta`).
+5. No Neo4j AuraDB, crie uma instância grátis. Ele baixa um arquivo com a URI, o usuário e a senha.
+6. Abra o `.env` e cole a connection string do Atlas no `MONGODB_URI`, a URL do Redis no `REDIS_URL` e os dados do Neo4j em `NEO4J_URI`, `NEO4J_USERNAME` e `NEO4J_PASSWORD` (são os mesmos nomes do arquivo que o Aura baixa). Se a rede da faculdade der erro de certificado (`CERTIFICATE_VERIFY_FAILED`), troque o começo da URI de `neo4j+s://` para `neo4j+ssc://`.
+7. Crie o banco, prepare o Redis, monte o grafo e, se quiser, veja as funcionalidades no terminal:
 
 ```bash
 python database/criar_banco.py
+python -m cache.preparar_redis
+python -m grafo.carregar_grafo
 python database/funcionalidades.py
+python -m grafo.analises
+python -m cache.simular_acessos      # opcional: gera uma semana de acessos para as estatísticas
 ```
 
-6. Para abrir a tela, rode a API num terminal e o Streamlit em outro:
+8. Para abrir a tela, rode a API num terminal e o Streamlit em outro:
 
 ```bash
 uvicorn api.main:app --reload
@@ -167,6 +293,6 @@ uvicorn api.main:app --reload
 streamlit run frontend/app.py
 ```
 
-Para testar o voto dá para usar o código `ACA-B203` (Residencial Jardim das Acácias) ou `MAZ-31` (Edifício Monte Azul). As rotas da API podem ser testadas em http://localhost:8000/docs.
+Para entrar como síndico use `sindico@acacias.exemplo` ou `sindico@monteazul.exemplo`, senha `zelo1234`. Para testar o voto dá para usar o código `ACA-B203` (Residencial Jardim das Acácias) ou `MAZ-31` (Edifício Monte Azul). As rotas da API podem ser testadas em http://localhost:8000/docs.
 
-O `criar_banco.py` apaga o banco `zelo` e cria de novo, então pode rodar várias vezes.
+O `criar_banco.py` apaga o banco `zelo` e cria de novo, então pode rodar várias vezes. Depois dele, rode o `preparar_redis` e o `carregar_grafo` de novo, porque os ids mudam.
